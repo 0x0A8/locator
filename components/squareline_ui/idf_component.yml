@@ -1,0 +1,6 @@
+## IDF Component Manager Manifest File
+dependencies:
+  # Public: ui.h (this component's public header) includes LVGL
+  lvgl/lvgl:
+    version: ^9.*
+    public: true

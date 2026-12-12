@@ -15,3 +15,5 @@ dependencies:
   #   # All dependencies of `main` are public by default.
   #   public: true
   lvgl/lvgl: ^9.*
+  joltwallet/littlefs:
+    version: ^1.22.3

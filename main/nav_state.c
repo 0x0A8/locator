@@ -1,0 +1,355 @@
+#include "nav_state.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/time.h>
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "journey_manager.h"
+#include "units.h"
+
+static const char *TAG = "nav";
+
+// The system clock is set from the first fix, then corrected whenever it is
+// this far off the GPS time (light sleep runs it from the less exact RTC clock)
+#define CLOCK_RESYNC_S      2
+
+static SemaphoreHandle_t s_lock;
+static gps_data_t        s_gps;
+static bmp581_reading_t  s_baro;
+static bool              s_has_gps;
+static int64_t           s_gps_time_us;
+static gps_data_t        s_last_fix;
+static int64_t           s_last_fix_us = -1;    // -1: no valid fix since boot
+static bool              s_time_set;
+static bmp581_reading_t  s_baro_now;
+static int64_t           s_baro_now_us;         // when s_baro_now was taken
+
+// Altitude history (see nav_state.h)
+static float    s_alt_hist[NAV_ALT_HISTORY_LEN];
+static int      s_alt_hist_head;            // next slot to write
+static int      s_alt_hist_count;
+static float    s_alt_acc_sum;              // current period being averaged
+static int      s_alt_acc_n;
+static int64_t  s_alt_period_start_us;
+static float    s_alt_peak = NAN;
+static float    s_hist_slp_pa;              // sea-level reference the history uses (0: none yet)
+
+// GPS auto-calibration (see nav_state.h). GPS task only: no lock.
+static float    s_cal_alt_sum;              // GPS MSL altitude, m
+static float    s_cal_pa_sum;               // barometer pressure taken with each fix, Pa
+static float    s_cal_off_sum;              // GPS altitude minus barometer altitude, m (spike check)
+static int      s_cal_n;
+static int      s_cal_rejects;              // spikes rejected in a row
+static int64_t  s_cal_last_us = -1;         // last GPS calibration this boot (-1: none)
+
+// Caller holds s_lock; b is a valid reading. When the sea-level reference
+// changed (GPS or manual calibration), shifts the altitude history, the
+// period being averaged and the peak by the same step, so the chart does not
+// jump. The step is taken at the current pressure; over a few hundred meters
+// of history it is the same to within centimeters.
+static void follow_calibration_locked(const bmp581_reading_t *b)
+{
+    if (s_hist_slp_pa > 0.0f && b->sea_level_pa != s_hist_slp_pa) {
+        float delta = b->altitude_m - bmp581_altitude_from_pressure(b->pressure_pa, s_hist_slp_pa);
+        for (int i = 0; i < NAV_ALT_HISTORY_LEN; i++) {
+            s_alt_hist[i] += delta;         // unused slots are never read
+        }
+        s_alt_acc_sum += delta * (float)s_alt_acc_n;
+        if (!isnan(s_alt_peak)) {
+            s_alt_peak += delta;
+        }
+    }
+    s_hist_slp_pa = b->sea_level_pa;
+}
+
+static void set_baro_now_locked(const bmp581_reading_t *b, int64_t now_us)
+{
+    follow_calibration_locked(b);
+    s_baro_now = *b;
+    s_baro_now_us = now_us;
+}
+
+static bool gps_cal_good_fix(const gps_data_t *g)
+{
+    return g->fix_valid && g->fix_quality > 0
+        && g->satellites_used >= NAV_GPS_CAL_MIN_SATS
+        && g->hdop > 0.0f && g->hdop <= NAV_GPS_CAL_MAX_HDOP
+        && isfinite(g->gps_alt_msl_m);
+}
+
+static void gps_cal_reset(void)
+{
+    s_cal_alt_sum = 0.0f;
+    s_cal_pa_sum  = 0.0f;
+    s_cal_off_sum = 0.0f;
+    s_cal_n       = 0;
+    s_cal_rejects = 0;
+}
+
+// One GPS + barometer pair. While a calibration is due, averages the GPS
+// altitude (and the pressure taken with it) over NAV_GPS_CAL_SAMPLES good
+// fixes, then sets the sea-level reference from the averages.
+static void gps_cal_feed(const gps_data_t *g, const bmp581_reading_t *b, int64_t now_us)
+{
+    bmp581_cal_source_t src = bmp581_get_cal_source();
+    bool due = src != BMP581_CAL_MANUAL
+            && (src != BMP581_CAL_GPS || s_cal_last_us < 0
+                || now_us - s_cal_last_us >= (int64_t)NAV_GPS_CAL_PERIOD_S * 1000000);
+    if (!due || journey_is_active()) {
+        gps_cal_reset();            // start over once it is due / the journey ends
+        return;
+    }
+    if (!b->valid || !gps_cal_good_fix(g)) {
+        return;
+    }
+
+    // Spike check on GPS altitude minus barometer altitude (against a fixed
+    // reference), so walking uphill between fixes does not look like a spike
+    float off = g->gps_alt_msl_m - bmp581_altitude_from_pressure(b->pressure_pa, NAV_GPS_CAL_OFF_REF_PA);
+    if (s_cal_n > 0 && fabsf(off - s_cal_off_sum / s_cal_n) > NAV_GPS_CAL_SPIKE_M) {
+        if (++s_cal_rejects < NAV_GPS_CAL_MAX_REJECTS) {
+            ESP_LOGD(TAG, "GPS calibration: fix %.0f m off the average, skipped",
+                     off - s_cal_off_sum / s_cal_n);
+            return;
+        }
+        // Several in a row agree with each other, not with the average: the
+        // earlier fixes were the bad ones
+        ESP_LOGI(TAG, "GPS calibration: altitude moved, starting over");
+        gps_cal_reset();
+    }
+    s_cal_rejects = 0;
+
+    if (s_cal_n == 0) {
+        ESP_LOGI(TAG, "barometer calibration from GPS: averaging %d fixes", NAV_GPS_CAL_SAMPLES);
+    }
+    s_cal_alt_sum += g->gps_alt_msl_m;
+    s_cal_pa_sum  += b->pressure_pa;
+    s_cal_off_sum += off;
+    if (++s_cal_n < NAV_GPS_CAL_SAMPLES) {
+        return;
+    }
+
+    float gps_alt_m = s_cal_alt_sum / s_cal_n;
+    float slp = bmp581_sea_level_from_altitude(s_cal_pa_sum / s_cal_n, gps_alt_m);
+    gps_cal_reset();
+
+    float before_m = b->altitude_m;
+    // Anything but INVALID_ARG means it was applied (a failed NVS save only
+    // means the next boot starts from the older value)
+    if (bmp581_set_sea_level_pa(slp, BMP581_CAL_GPS) != ESP_ERR_INVALID_ARG) {
+        s_cal_last_us = now_us;
+        float after_m = bmp581_altitude_from_pressure(b->pressure_pa, slp);
+        ESP_LOGI(TAG, "barometer calibrated from GPS (avg %ld ft): %ld ft (was %ld ft)",
+                 lroundf(units_m_to_ft(gps_alt_m)),
+                 lroundf(units_m_to_ft(after_m)), lroundf(units_m_to_ft(before_m)));
+    } else {
+        ESP_LOGW(TAG, "GPS calibration rejected (%.1f hPa out of range)", units_pa_to_hpa(slp));
+    }
+}
+
+static void set_clock_from_gps(const gps_data_t *g)
+{
+    time_t t = gps_utc_to_time_t(g->utc_time, g->utc_date);
+    if (t == 0) {
+        return;
+    }
+    if (s_time_set) {
+        long long off = (long long)(time(NULL) - t);
+        if (off > -CLOCK_RESYNC_S && off < CLOCK_RESYNC_S) {
+            return;
+        }
+        ESP_LOGI(TAG, "System clock corrected from GPS by %lld s", -off);
+    }
+    struct timeval tv = { .tv_sec = t, .tv_usec = 0 };
+    if (settimeofday(&tv, NULL) == 0) {
+        if (s_time_set) {
+            return;
+        }
+        s_time_set = true;
+        struct tm tm_utc;
+        gmtime_r(&t, &tm_utc);
+        char buf[32];
+        strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm_utc);
+        ESP_LOGI(TAG, "System clock set from GPS: %s UTC", buf);
+    }
+}
+
+esp_err_t nav_state_init(void)
+{
+    s_lock = xSemaphoreCreateMutex();
+    return s_lock ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+void nav_state_on_gps(gps_data_t data)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    bmp581_reading_t baro = bmp581_get_reading();
+    data.altitude_m = baro.valid ? baro.altitude_m : NAN;
+
+    bool set_clock = false;
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_gps = data;
+    s_baro = baro;
+    if (baro.valid) {
+        set_baro_now_locked(&baro, now);
+    }
+    s_has_gps = true;
+    s_gps_time_us = now;
+    if (data.fix_valid && data.fix_quality > 0) {
+        s_last_fix = data;
+        s_last_fix_us = s_gps_time_us;
+    }
+    set_clock = data.fix_valid && data.utc_date != 0;   // first set, then drift corrections
+    xSemaphoreGive(s_lock);
+
+    if (set_clock) {
+        set_clock_from_gps(&data);
+    }
+
+    journey_update(data);
+
+    // Outside the lock: a calibration saves to NVS
+    gps_cal_feed(&data, &baro, now);
+}
+
+void nav_state_get(nav_snapshot_t *out)
+{
+    if (s_lock == NULL) {
+        memset(out, 0, sizeof(*out));
+        out->gps_age_ms = -1;
+        out->fix_age_ms = -1;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    out->gps = s_gps;
+    out->has_gps = s_has_gps;
+    out->gps_age_ms = s_has_gps ? (now - s_gps_time_us) / 1000 : -1;
+    out->last_fix = s_last_fix;
+    out->fix_age_ms = s_last_fix_us >= 0 ? (now - s_last_fix_us) / 1000 : -1;
+    out->baro = s_baro;
+    out->baro_now = s_baro_now;
+    out->time_set = s_time_set;
+    xSemaphoreGive(s_lock);
+}
+
+void nav_state_sample_baro(void)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    bmp581_reading_t baro = bmp581_get_reading();
+    int64_t now = esp_timer_get_time();
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (baro.valid) {
+        set_baro_now_locked(&baro, now);
+        if (isnan(s_alt_peak) || baro.altitude_m > s_alt_peak) {
+            s_alt_peak = baro.altitude_m;
+        }
+        if (s_alt_acc_n == 0) {
+            s_alt_period_start_us = now;
+        }
+        s_alt_acc_sum += baro.altitude_m;
+        s_alt_acc_n++;
+    }
+    // Close the period: store its average as one history sample
+    if (s_alt_acc_n > 0 &&
+        now - s_alt_period_start_us >= (int64_t)NAV_ALT_HISTORY_PERIOD_S * 1000000) {
+        s_alt_hist[s_alt_hist_head] = s_alt_acc_sum / (float)s_alt_acc_n;
+        s_alt_hist_head = (s_alt_hist_head + 1) % NAV_ALT_HISTORY_LEN;
+        if (s_alt_hist_count < NAV_ALT_HISTORY_LEN) {
+            s_alt_hist_count++;
+        }
+        s_alt_acc_sum = 0.0f;
+        s_alt_acc_n = 0;
+    }
+    xSemaphoreGive(s_lock);
+}
+
+int nav_state_get_alt_history(float *out, int max)
+{
+    if (s_lock == NULL || out == NULL || max <= 0) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    // Keep one slot for the period still being averaged, if any
+    int partial = s_alt_acc_n > 0 ? 1 : 0;
+    int stored = s_alt_hist_count;
+    if (stored + partial > max) {
+        stored = max - partial;     // drop the oldest
+    }
+    int start = (s_alt_hist_head - stored + NAV_ALT_HISTORY_LEN) % NAV_ALT_HISTORY_LEN;
+    int n = 0;
+    for (int i = 0; i < stored; i++) {
+        out[n++] = s_alt_hist[(start + i) % NAV_ALT_HISTORY_LEN];
+    }
+    if (partial) {
+        out[n++] = s_alt_acc_sum / (float)s_alt_acc_n;
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+float nav_state_get_alt_peak(void)
+{
+    if (s_lock == NULL) {
+        return NAN;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    float peak = s_alt_peak;
+    xSemaphoreGive(s_lock);
+    return peak;
+}
+
+// Latest barometer reading if it is fresh (see NAV_BARO_STALE_MS)
+static bool baro_now_fresh(bmp581_reading_t *out)
+{
+    if (s_lock == NULL) {
+        return false;
+    }
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_baro_now;
+    int64_t at = s_baro_now_us;
+    xSemaphoreGive(s_lock);
+    return out->valid && now - at <= (int64_t)NAV_BARO_STALE_MS * 1000;
+}
+
+float nav_state_get_altitude_m(void)
+{
+    bmp581_reading_t b = {0};
+    return baro_now_fresh(&b) ? b.altitude_m : NAN;
+}
+
+float nav_state_get_altitude_ft(void)
+{
+    bmp581_reading_t b = {0};
+    return baro_now_fresh(&b) ? b.altitude_ft : NAN;
+}
+
+float nav_state_get_temperature_c(void)
+{
+    bmp581_reading_t b = {0};
+    return baro_now_fresh(&b) ? b.temperature_c : NAN;
+}
+
+float nav_state_get_temperature_f(void)
+{
+    bmp581_reading_t b = {0};
+    return baro_now_fresh(&b) ? b.temperature_f : NAN;
+}
+
+float nav_state_get_pressure_pa(void)
+{
+    bmp581_reading_t b = {0};
+    return baro_now_fresh(&b) ? b.pressure_pa : NAN;
+}

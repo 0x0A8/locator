@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written fixture for test_osm.py. Test bbox: lat 42.30-42.40, lon -71.10 to -71.00 -->
+<osm version="0.6" generator="hand">
+  <!-- Trail inside the box -->
+  <node id="1" version="1" lat="42.3500" lon="-71.0500"/>
+  <node id="2" version="1" lat="42.3510" lon="-71.0490"/>
+  <node id="3" version="1" lat="42.3520" lon="-71.0485"/>
+  <!-- Road: first node inside, second outside -->
+  <node id="4" version="1" lat="42.3900" lon="-71.0100"/>
+  <node id="5" version="1" lat="42.4500" lon="-71.0100"/>
+  <!-- 30 x 30 m pond -->
+  <node id="10" version="1" lat="42.3300" lon="-71.0800"/>
+  <node id="11" version="1" lat="42.3300" lon="-71.079635"/>
+  <node id="12" version="1" lat="42.33027" lon="-71.079635"/>
+  <node id="13" version="1" lat="42.33027" lon="-71.0800"/>
+  <!-- 10 x 10 m pond -->
+  <node id="20" version="1" lat="42.3200" lon="-71.0600"/>
+  <node id="21" version="1" lat="42.3200" lon="-71.059878"/>
+  <node id="22" version="1" lat="42.32009" lon="-71.059878"/>
+  <node id="23" version="1" lat="42.32009" lon="-71.0600"/>
+  <!-- Path entirely outside the box -->
+  <node id="30" version="1" lat="42.5000" lon="-71.2000"/>
+  <node id="31" version="1" lat="42.5010" lon="-71.2010"/>
+  <!-- Self-intersecting (bow-tie) water way -->
+  <node id="40" version="1" lat="42.3600" lon="-71.0500"/>
+  <node id="41" version="1" lat="42.3610" lon="-71.0490"/>
+  <node id="42" version="1" lat="42.3610" lon="-71.0500"/>
+  <node id="43" version="1" lat="42.3600" lon="-71.0490"/>
+
+  <way id="100" version="1">
+    <nd ref="1"/><nd ref="2"/><nd ref="3"/>
+    <tag k="highway" v="path"/>
+  </way>
+  <way id="101" version="1">
+    <nd ref="4"/><nd ref="5"/>
+    <tag k="highway" v="residential"/>
+  </way>
+  <way id="102" version="1">
+    <nd ref="10"/><nd ref="11"/><nd ref="12"/><nd ref="13"/><nd ref="10"/>
+    <tag k="natural" v="water"/>
+  </way>
+  <way id="103" version="1">
+    <nd ref="20"/><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="20"/>
+    <tag k="natural" v="water"/>
+  </way>
+  <way id="104" version="1">
+    <nd ref="30"/><nd ref="31"/>
+    <tag k="highway" v="path"/>
+  </way>
+  <way id="105" version="1">
+    <nd ref="40"/><nd ref="41"/><nd ref="42"/><nd ref="43"/><nd ref="40"/>
+    <tag k="natural" v="water"/>
+  </way>
+</osm>

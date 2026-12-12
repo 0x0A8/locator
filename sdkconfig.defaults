@@ -1,0 +1,41 @@
+# SYNCC Locator project defaults (applied when sdkconfig is regenerated)
+CONFIG_IDF_TARGET="esp32s3"
+
+# Flash / PSRAM (ESP32-S3-WROOM-1 N8R8)
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MODE_OCT=y
+
+# Custom partition table with the LittleFS "journeys" partition
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Primary console (logs) on native USB (GPIO19/20)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+
+# LVGL: use the C library allocator so LVGL objects can live in PSRAM
+# (all SquareLine screens are built at boot; the 64 KB built-in pool is too small)
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+
+# 1 kHz scheduler tick: 2 ms encoder polling (accurate gesture velocity) and
+# finer LVGL task pacing
+CONFIG_FREERTOS_HZ=1000
+
+# Power management: DFS 160/40 MHz + automatic light sleep (esp_pm_configure in
+# app_main). Tickless idle lets FreeRTOS light-sleep when every task is blocked.
+# While a computer is connected to the USB Serial/JTAG port, light sleep is
+# blocked so the log console keeps working.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+
+# LVGL built-in fonts used by the SquareLine settings screen (Montserrat 14 is
+# LVGL's default): 8 for the setting labels, 20 for the temperature
+CONFIG_LV_FONT_MONTSERRAT_8=y
+CONFIG_LV_FONT_MONTSERRAT_20=y

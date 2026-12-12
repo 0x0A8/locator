@@ -1,0 +1,140 @@
+SYNCC LOCATOR — PROJECT CONTEXT
+================================
+
+Project name: locator
+Producer / organization: SYNCC
+Device type: Garmin-style handheld GPS tracker.
+
+PURPOSE
+-------
+Locator is a compact, self-contained handheld GPS device for tracking a user's
+position, elevation, and recorded trips. Its interface should feel like a
+dedicated outdoor GPS unit rather than a phone app.
+
+HARDWARE
+--------
+- Main MCU: ESP32-S3-WROOM-1, N8R8
+- GPS receiver: LC86GLAMD
+- Barometric pressure / altitude sensor: BMP581
+- Input: rotary encoder
+- Display: DT018BTFT-SHB
+  - No touchscreen; navigation and selection are performed with the rotary
+    encoder.
+- Battery gauge for monitoring battery state.
+
+DISPLAY AND UI
+--------------
+The display UI should be implemented with LVGL and driven by a SquareLine
+Studio project. Firmware should integrate and run the generated SquareLine /
+LVGL UI rather than drawing the complete interface manually.
+
+On startup, the device should play a boot animation, then enter the main
+interface. The rotary encoder is the primary UI control.
+
+SCREENS
+-------
+1. Position
+   - Current latitude and longitude
+   - GPS position accuracy
+   - Relative position graph plotted in X/Y coordinates
+
+2. Elevation
+   - Current altitude
+   - Elevation gain
+   - Total elevation gain
+   - Altitude-over-time chart
+
+3. Trip computer
+   - Start and stop trip recording
+   - Save completed trips
+   - Load and review previously saved trips
+   - Show trip distance, average speed, altitude gain, position graphs, altitude
+     graphs, and other useful trip statistics
+
+4. Info / diagnostics
+   - Battery level
+   - Satellite count
+   - GPS fix quality / status
+   - Other useful sensor, GPS, and system debugging information
+
+TRIP RECORDING
+--------------
+A Trip is a recorded activity/session. The user must be able to start and stop
+recording, save a trip, and load a previously saved trip. A trip should retain
+the data needed to calculate or display:
+- Total distance
+- Average speed
+- Altitude gain
+- Recorded position / relative X-Y track graph
+- Recorded altitude graph
+- Other useful summary statistics
+
+The device should collect and retain timestamped GPS and altitude data while a
+trip is active so these statistics and graphs can be generated. Keep trip data
+and saved-trip handling separate from the UI where practical.
+
+
+HARDWARE PINOUTS (FROM LOCATOR SCHEMATIC, REV V1)
+-------------------------------------------------
+ESP32-S3-WROOM-1 GPIO assignments:
+
+| Function / net       | ESP32-S3 GPIO | Connection |
+|----------------------|---------------|------------|
+| BAT_SENSE            | GPIO5         | Battery voltage divider / ADC sense |
+| ALT_SCK              | GPIO6         | BMP581 SCL (I2C clock) |
+| ALT_SDI              | GPIO7         | BMP581 SDA (I2C data) |
+| LCD_RST_N             | GPIO8         | Display reset |
+| LCD_DCX               | GPIO9         | Display data / command |
+| LCD_CS_N              | GPIO10        | Display chip select |
+| LCD_SDIO              | GPIO11        | Display serial data |
+| LCD_SCL               | GPIO12        | Display serial clock |
+| ENCODER_SW            | GPIO13        | Rotary encoder push switch |
+| GPS_RXD               | GPIO14        | Connected to LC86G rx. set esp32 tx to this pin |
+| GPS_TXD               | GPIO15        | Connected to LC86G tx. set esp32 rx to this pin |
+| GPS_1PPS              | GPIO16        | LC86G 1PPS timing output |
+| STAT                  | GPIO17        | MCP73831 charger status |
+| BOOST_SHDN_N          | GPIO18        | AP3012 boost converter shutdown control |
+| USB_D-                | GPIO19        | Native USB data minus |
+| USB_D+                | GPIO20        | Native USB data plus |
+| ENCODER_A             | GPIO47        | Rotary encoder A |
+| ENCODER_B             | GPIO48        | Rotary encoder B |
+
+Peripheral notes:
+- The BMP581 is wired for I2C: GPIO6 is SCL and GPIO7 is SDA. The schematic
+  labels these nets ALT_SCK and ALT_SDI.
+- GPS UART wiring is crossed in the usual way: LC86G TXD -> ESP32 GPIO14
+  (GPS_RXD), and ESP32 GPIO15 (GPS_TXD) -> LC86G RXD. The GPS module's 1PPS
+  output connects to GPIO16.
+- The display uses a serial interface. Its connector signals map to the
+  display nets above: CS, reset, SDIO, SCLK, and D/CX. The display connector's
+  TE pin is not connected.
+- The display uses the ILI9163 driver.
+- Display logic power (VDDIO and VDD) is +3.3 V. The display backlight LED-A
+  is supplied from the +8.8 V boost rail through a 750 ohm resistor; LED-K
+  returns to ground.
+- The rotary encoder A/B channels are GPIO47/GPIO48; its push switch is
+  GPIO13.
+- GPIO19/GPIO20 are also routed to the board's USB-C data lines.
+- GPIO17 monitors the MCP73831 STAT output. GPIO18 controls the AP3012
+  boost converter shutdown input.
+- The battery gauge is a resistor-divider sense circuit connected to GPIO5;
+  it is not a separate digital gauge IC.
+
+Treat these as the schematic's intended assignments (Locator schematic,
+revision v1). Verify against the current PCB/netlist and firmware configuration
+before changing pin assignments.
+
+GENERAL IMPLEMENTATION CONTEXT
+------------------------------
+- This is an embedded ESP32-S3 project.
+- The display is not touch-enabled; all interaction must work through the
+  rotary encoder.
+- GPS provides geographic position and movement data.
+- The BMP581 provides barometric pressure readings for altitude estimation.
+- The UI is an LVGL application built from a SquareLine Studio design.
+- Treat Locator as a dedicated handheld GPS tracker. Do not assume it has
+  touchscreen interaction, phone-app dependencies, or map/navigation features
+  unless later project requirements explicitly add them.
+
+When modifying the project, preserve the separation between hardware drivers,
+GPS / altitude data processing, trip recording and storage, and LVGL UI logic.

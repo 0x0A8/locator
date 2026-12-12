@@ -1,0 +1,20 @@
+[
+  {
+    "name": "boston",
+    "lat_min": 42.20, "lat_max": 42.55, "lon_min": -71.35, "lon_max": -70.90,
+    "extracts": ["massachusetts"],
+    "contour_interval_m": 20
+  },
+  {
+    "name": "fairfield_ct",
+    "lat_min": 41.00, "lat_max": 41.55, "lon_min": -73.73, "lon_max": -73.05,
+    "extracts": ["connecticut"],
+    "contour_interval_m": 20
+  },
+  {
+    "name": "white_mtns",
+    "lat_min": 43.85, "lat_max": 44.50, "lon_min": -71.95, "lon_max": -71.00,
+    "extracts": ["new-hampshire"],
+    "contour_interval_m": 40
+  }
+]

@@ -1,0 +1,10 @@
+osmium
+shapely>=2
+pyproj
+rasterio
+numpy
+contourpy
+scipy
+requests
+Pillow
+pytest

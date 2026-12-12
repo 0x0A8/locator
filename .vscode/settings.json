@@ -22,12 +22,13 @@
   "idf.openOcdConfigs": [
     "board/esp32s3-builtin.cfg"
   ],
-  "idf.port": "detect",
-  "idf.currentSetup": "C:\\esp\\v6.0.1\\esp-idf",
+  "idf.port": "COM24",
+  "idf.currentSetup": "C:\\esp\\v6.0.2\\esp-idf",
   "idf.customExtraVars": {
     "IDF_TARGET": "esp32s3",
     "IDF_PATH": "C:\\esp\\v6.0.2\\esp-idf",
     "IDF_TOOLS_PATH": "C:\\Espressif\\tools",
     "IDF_PYTHON_ENV_PATH": "C:\\Users\\evand\\.espressif\\python_env\\idf6.0_py3.11_env"
-  }
+  },
+  "idf.flashType": "UART"
 }
