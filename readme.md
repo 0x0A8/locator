@@ -1,4 +1,4 @@
-# Locator
+# syncc locator
 
 A handheld GPS tracker I designed and built from scratch: custom ESP32-S3 board, LC86G GNSS receiver, BMP581 barometer, a 1.8" TFT, and a single rotary encoder for all input. It records hikes, shows where you are on an offline topo map, tracks elevation, and runs on a 2000 mAh LiPo.
 
