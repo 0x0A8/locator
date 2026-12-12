@@ -55,6 +55,7 @@ static const char *TAG = "ui_data";
 #define SAVE_POPUP_TEXT     "save failed"
 #define GPS_POPUP_TEXT      "no gps connection"
 #define ALT_POPUP_TEXT      "altimeter disabled"
+#define NOCAL_POPUP_TEXT    "not calibrated"
 #define POPUP_Y             17          // px from the top: just under the status bar
 #define POPUP_FADE_MS       150
 #define POPUP_BG            0x101418
@@ -717,6 +718,9 @@ static void refresh_charts(lv_obj_t *scr, const ctx_t *c)
  *   "altimeter disabled"  the BMP581 failed to initialize, or its altitude has
  *                         been missing for ALT_STALE_POPUP_MS, on the elevation
  *                         screen (which is barometric, so it needs no GPS)
+ *   "not calibrated"      on the elevation screen while the barometer still
+ *                         uses the standard atmosphere: never calibrated by
+ *                         GPS or by hand, and no saved calibration
  */
 
 static lv_obj_t *s_popup;
@@ -749,7 +753,10 @@ static const char *popup_message(const lv_obj_t *scr, const ctx_t *c)
         return SAVE_POPUP_TEXT;
     }
     if (scr == ui_elevation_gain_chart) {
-        return (bmp581_is_ready() && !c->alt_lost) ? NULL : ALT_POPUP_TEXT;
+        if (!bmp581_is_ready() || c->alt_lost) {
+            return ALT_POPUP_TEXT;
+        }
+        return bmp581_get_cal_source() == BMP581_CAL_NONE ? NOCAL_POPUP_TEXT : NULL;
     }
     if (screen_needs_fix(scr) && !has_fix(c)
         && esp_timer_get_time() >= (int64_t)GPS_POPUP_BOOT_DELAY_MS * 1000) {

@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "journey_manager.h"
+#include "nav_filter.h"
 #include "units.h"
 
 static const char *TAG = "nav";
@@ -39,6 +40,13 @@ static int64_t  s_alt_period_start_us;
 static float    s_alt_peak = NAN;
 static float    s_hist_slp_pa;              // sea-level reference the history uses (0: none yet)
 
+// Outlier filters (nav_filter.h). Barometer readings come from the GPS task
+// and the main loop, so all of these are used with s_lock held.
+static nav_gate1_t    s_press_gate;
+static nav_gate1_t    s_temp_gate;
+static nav_gate1_t    s_speed_gate;
+static nav_pos_gate_t s_pos_gate;
+
 // GPS auto-calibration (see nav_state.h). GPS task only: no lock.
 static float    s_cal_alt_sum;              // GPS MSL altitude, m
 static float    s_cal_pa_sum;               // barometer pressure taken with each fix, Pa
@@ -67,6 +75,49 @@ static void follow_calibration_locked(const bmp581_reading_t *b)
     s_hist_slp_pa = b->sea_level_pa;
 }
 
+// Caller holds s_lock; b is a valid reading. Replaces a pressure or
+// temperature spike with the last good value, and recomputes the altitude
+// from the filtered pressure.
+static void baro_filter_locked(bmp581_reading_t *b, int64_t now_us)
+{
+    float pa, tc;
+    bool p_ok = nav_gate1_feed(&s_press_gate, b->pressure_pa, now_us, &pa);
+    bool t_ok = nav_gate1_feed(&s_temp_gate, b->temperature_c, now_us, &tc);
+    if (!p_ok) {
+        ESP_LOGD(TAG, "pressure spike skipped (%.0f Pa off)", b->pressure_pa - pa);
+        b->pressure_pa = pa;
+        b->altitude_m  = bmp581_altitude_from_pressure(pa, b->sea_level_pa);
+        b->altitude_ft = units_m_to_ft(b->altitude_m);
+    }
+    if (!t_ok) {
+        ESP_LOGD(TAG, "temperature spike skipped (%.1f C off)", b->temperature_c - tc);
+        b->temperature_c = tc;
+        b->temperature_f = units_c_to_f(tc);
+    }
+}
+
+// Caller holds s_lock; d is a valid fix. Filters the speed, then checks the
+// position against the last accepted one and sets d->pos_rejected /
+// d->pos_relocated. A rejected fix carries the held position, if any.
+static void gps_filter_locked(gps_data_t *d, int64_t now_us)
+{
+    float mps;
+    nav_gate1_feed(&s_speed_gate, units_mph_to_mps(d->speed_mph), now_us, &mps);
+    d->speed_mph = units_mps_to_mph(mps);
+
+    nav_pos_result_t r = nav_pos_gate_feed(&s_pos_gate, d->latitude, d->longitude, mps, now_us);
+    d->pos_rejected  = r == NAV_POS_REJECT;
+    d->pos_relocated = r == NAV_POS_RELOCATE;
+    if (r == NAV_POS_REJECT && s_pos_gate.locked) {
+        ESP_LOGD(TAG, "GPS jump skipped (%.0f m)",
+                 nav_filter_dist_m(s_pos_gate.lat, s_pos_gate.lon, d->latitude, d->longitude));
+        d->latitude  = s_pos_gate.lat;
+        d->longitude = s_pos_gate.lon;
+    } else if (r == NAV_POS_RELOCATE) {
+        ESP_LOGI(TAG, "GPS position locked on");
+    }
+}
+
 static void set_baro_now_locked(const bmp581_reading_t *b, int64_t now_us)
 {
     follow_calibration_locked(b);
@@ -76,7 +127,7 @@ static void set_baro_now_locked(const bmp581_reading_t *b, int64_t now_us)
 
 static bool gps_cal_good_fix(const gps_data_t *g)
 {
-    return g->fix_valid && g->fix_quality > 0
+    return g->fix_valid && g->fix_quality > 0 && !g->pos_rejected
         && g->satellites_used >= NAV_GPS_CAL_MIN_SATS
         && g->hdop > 0.0f && g->hdop <= NAV_GPS_CAL_MAX_HDOP
         && isfinite(g->gps_alt_msl_m);
@@ -181,6 +232,13 @@ static void set_clock_from_gps(const gps_data_t *g)
 
 esp_err_t nav_state_init(void)
 {
+    nav_gate1_init(&s_press_gate, NAV_BARO_MAX_RATE_MPS * NAV_BARO_PA_PER_M,
+                   NAV_BARO_MARGIN_M * NAV_BARO_PA_PER_M, NAV_BARO_CONFIRM_N, NAV_BARO_CONFIRM_S);
+    nav_gate1_init(&s_temp_gate, NAV_TEMP_MAX_RATE_CPS, NAV_TEMP_MARGIN_C,
+                   NAV_TEMP_CONFIRM_N, NAV_TEMP_CONFIRM_S);
+    nav_gate1_init(&s_speed_gate, NAV_SPEED_MAX_ACCEL_MPS2, NAV_SPEED_MARGIN_MPS,
+                   NAV_SPEED_CONFIRM_N, NAV_SPEED_CONFIRM_S);
+    nav_pos_gate_init(&s_pos_gate);
     s_lock = xSemaphoreCreateMutex();
     return s_lock ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -191,19 +249,27 @@ void nav_state_on_gps(gps_data_t data)
         return;
     }
     bmp581_reading_t baro = bmp581_get_reading();
-    data.altitude_m = baro.valid ? baro.altitude_m : NAN;
+    bool fix = data.fix_valid && data.fix_quality > 0;
+    data.pos_rejected = false;
+    data.pos_relocated = false;
 
     bool set_clock = false;
     int64_t now = esp_timer_get_time();
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_gps = data;
-    s_baro = baro;
     if (baro.valid) {
+        baro_filter_locked(&baro, now);
         set_baro_now_locked(&baro, now);
     }
+    data.altitude_m = baro.valid ? baro.altitude_m : NAN;
+    if (fix) {
+        gps_filter_locked(&data, now);
+    }
+    s_gps = data;
+    s_baro = baro;
     s_has_gps = true;
     s_gps_time_us = now;
-    if (data.fix_valid && data.fix_quality > 0) {
+    // Only positions that passed the filter are shown as the current fix
+    if (fix && !data.pos_rejected) {
         s_last_fix = data;
         s_last_fix_us = s_gps_time_us;
     }
@@ -251,6 +317,7 @@ void nav_state_sample_baro(void)
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (baro.valid) {
+        baro_filter_locked(&baro, now);
         set_baro_now_locked(&baro, now);
         if (isnan(s_alt_peak) || baro.altitude_m > s_alt_peak) {
             s_alt_peak = baro.altitude_m;

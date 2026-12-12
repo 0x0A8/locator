@@ -33,6 +33,13 @@ typedef struct {
     uint32_t utc_date;      // DDMMYY
 
     uint8_t struct_composition;
+
+    // Set by nav_state's outlier filter (nav_filter.h), not by the GPS driver.
+    // speed_mph is the filtered speed as well.
+    bool pos_rejected;      // position failed the jump check (or not locked on yet):
+                            // when the filter holds a position, lat/lon are that position
+    bool pos_relocated;     // accepted after a confirmed jump or a (re)lock: the way
+                            // from the previous position is unknown, do not count it
 } gps_data_t;
 
 typedef struct {

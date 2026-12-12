@@ -1040,12 +1040,18 @@ void journey_update(gps_data_t data)
     }
 
     // Distance, measured from the last point that moved at least
-    // JOURNEY_MIN_SEGMENT_M, skipping position jumps
-    bool jump = false;
+    // JOURNEY_MIN_SEGMENT_M, skipping position jumps. nav_state's outlier
+    // filter (nav_filter.h) has already flagged most of them: a rejected
+    // position counts for nothing but the altitude stats.
+    bool jump = data.pos_rejected;
     bool gap = s_last_accept_t != 0 && t - s_last_accept_t > JOURNEY_GAP_S;
-    if (!s_dist_anchor_set || gap) {
-        // First fix, or the first after a long gap (signal lost): the straight
-        // line from the old anchor is not the way taken, so restart from here
+    if (jump) {
+        // Held position: no distance. s_last_accept_t stays put, so after a
+        // long run of rejected fixes the next good one restarts the distance
+    } else if (!s_dist_anchor_set || gap || data.pos_relocated) {
+        // First fix, the first after a long gap (signal lost), or a confirmed
+        // jump: the straight line from the old anchor is not the way taken,
+        // so restart from here
         s_dist_anchor_lat = data.latitude;
         s_dist_anchor_lon = data.longitude;
         s_dist_anchor_t = t;
@@ -1073,7 +1079,9 @@ void journey_update(gps_data_t data)
             }
         }
     }
-    s_last_accept_t = t;
+    if (!data.pos_rejected) {
+        s_last_accept_t = t;
+    }
 
     // Altitude stats (barometer, so valid even for a jumpy GPS fix)
     stats_add_altitude(data.altitude_m, &s_alt_ref,
