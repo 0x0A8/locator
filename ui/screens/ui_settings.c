@@ -16,6 +16,8 @@ lv_obj_t * ui_settingslabel = NULL;
 lv_obj_t * ui_timelabel = NULL;
 lv_obj_t * ui_timeswitch = NULL;
 lv_obj_t * ui_temperature = NULL;
+lv_obj_t * ui_calibrateAltitudeButton = NULL;
+lv_obj_t * ui_calibrateAltitudeText = NULL;
 // event funtions
 
 // build funtions
@@ -130,6 +132,33 @@ void ui_settings_screen_init(void)
     lv_obj_set_style_text_align(ui_temperature, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_text_font(ui_temperature, &lv_font_montserrat_20, LV_PART_MAIN | LV_STATE_DEFAULT);
 
+    ui_calibrateAltitudeButton = lv_button_create(ui_settings);
+    lv_obj_set_width(ui_calibrateAltitudeButton, 76);
+    lv_obj_set_height(ui_calibrateAltitudeButton, 8);
+    lv_obj_set_x(ui_calibrateAltitudeButton, -21);
+    lv_obj_set_y(ui_calibrateAltitudeButton, -13);
+    lv_obj_set_align(ui_calibrateAltitudeButton, LV_ALIGN_CENTER);
+    lv_obj_add_flag(ui_calibrateAltitudeButton, LV_OBJ_FLAG_SCROLL_ON_FOCUS);     /// Flags
+    lv_obj_remove_flag(ui_calibrateAltitudeButton, LV_OBJ_FLAG_SCROLLABLE);      /// Flags
+    lv_obj_set_style_radius(ui_calibrateAltitudeButton, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(ui_calibrateAltitudeButton, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(ui_calibrateAltitudeButton, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_color(ui_calibrateAltitudeButton, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_opa(ui_calibrateAltitudeButton, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_width(ui_calibrateAltitudeButton, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_outline_pad(ui_calibrateAltitudeButton, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    ui_calibrateAltitudeText = lv_label_create(ui_settings);
+    lv_obj_set_width(ui_calibrateAltitudeText, LV_SIZE_CONTENT);   /// 1
+    lv_obj_set_height(ui_calibrateAltitudeText, LV_SIZE_CONTENT);    /// 1
+    lv_obj_set_x(ui_calibrateAltitudeText, -22);
+    lv_obj_set_y(ui_calibrateAltitudeText, -13);
+    lv_obj_set_align(ui_calibrateAltitudeText, LV_ALIGN_CENTER);
+    lv_label_set_text(ui_calibrateAltitudeText, "calibrate altitude");
+    lv_obj_set_style_text_color(ui_calibrateAltitudeText, lv_color_hex(0xFFFFFF), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_opa(ui_calibrateAltitudeText, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(ui_calibrateAltitudeText, &ui_font_cool10, LV_PART_MAIN | LV_STATE_DEFAULT);
+
 }
 
 void ui_settings_screen_destroy(void)
@@ -148,5 +177,7 @@ void ui_settings_screen_destroy(void)
     ui_timelabel = NULL;
     ui_timeswitch = NULL;
     ui_temperature = NULL;
+    ui_calibrateAltitudeButton = NULL;
+    ui_calibrateAltitudeText = NULL;
 
 }

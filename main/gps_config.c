@@ -93,6 +93,15 @@ static const char *TAG = "gps_cfg";
 // First fix of a power-on: search continuously for up to this long in total
 // (time spent parked does not count), then fall back to periodic mode
 #define GPS_CFG_ACQUIRE_MAX_S       600
+// Boot hold: for this long after boot, until the first fix, ACQUIRING whatever
+// the journey/screen inputs say (the device may sleep; the GNSS keeps
+// searching). Counts toward ACQUIRE_MAX_S. Must stay below it.
+#define GPS_CFG_BOOT_SEARCH_S       420
+// A first fix found during the boot hold gets one REFRESH window even if
+// nothing wants the GNSS, then parks. Slack covers retries of the mode change.
+#define GPS_CFG_BOOT_REFRESH_SLACK_S 30
+_Static_assert(GPS_CFG_BOOT_SEARCH_S < GPS_CFG_ACQUIRE_MAX_S,
+               "boot hold must end inside the acquire budget");
 // Outage: no valid fix for this long while an input wants the GNSS (parked
 // time does not count) starts a new search with a fresh ACQUIRE_MAX_S budget,
 // at most one search start per REACQUIRE_GAP_S
@@ -160,6 +169,8 @@ static int64_t  s_acquire_used_ms;          // finished ACQUIRING time this sear
 static bool     s_acquire_search = true;    // a search is open: no fix since it began
 static int64_t  s_acquire_search_ms;        // when it began (0: the power-on search)
 static int64_t  s_outage_ms;                // time wanted with no valid fix
+static int64_t  s_boot_refresh_until_ms;    // boot-hold fix: refresh even if unwanted until then
+static bool     s_boot_hold_end_logged;
 static int64_t  s_last_pass_ms;
 static uint32_t s_nmea_seen;                // NMEA count at the last change
 static int64_t  s_last_nmea_ms;             // when that count last moved (running modes)
@@ -673,9 +684,13 @@ static esp_err_t do_wake(void)
 
 // Pure policy: which mode the inputs ask for right now.
 static gps_power_state_t desired_mode(gps_power_state_t cur, bool journey, bool screen,
-                                      bool acquiring, bool refresh_due, bool have_fresh_fix,
+                                      bool acquiring, bool boot_hold, bool boot_refresh,
+                                      bool refresh_due, bool have_fresh_fix,
                                       int64_t refresh_elapsed_ms, int64_t park_wanted_ms)
 {
+    if (boot_hold && acquiring) {
+        return GPS_POWER_ACQUIRING;             // first minutes of a power-on: search regardless
+    }
     if (journey || screen) {
         if (acquiring) {
             return GPS_POWER_ACQUIRING;         // first fix of a power-on, or an outage
@@ -687,6 +702,12 @@ static gps_power_state_t desired_mode(gps_power_state_t cur, bool journey, bool 
             return GPS_POWER_REFRESH;
         }
         return GPS_POWER_PERIODIC;
+    }
+    if (boot_refresh
+        && (cur != GPS_POWER_REFRESH || refresh_elapsed_ms < GPS_CFG_REFRESH_WINDOW_S * 1000LL)) {
+        // The boot hold found a fix with nothing else wanting the GNSS: one
+        // full refresh window for ephemeris, then park (with its save)
+        return GPS_POWER_REFRESH;
     }
     if (park_wanted_ms >= GPS_CFG_PARK_DEBOUNCE_MS) {
         return GPS_POWER_PARKED;
@@ -750,7 +771,17 @@ static esp_err_t apply_mode_unlocked(gps_power_state_t cur, gps_power_state_t wa
 
     case GPS_POWER_PARKED:
         if (cur == GPS_POWER_REFRESH) {
-            ESP_LOGI(TAG, "refresh window abandoned (screen asleep, no journey)");
+            if (now - s_refresh_start_ms >= GPS_CFG_REFRESH_WINDOW_S * 1000LL) {
+                // Finished window (the boot-hold refresh parks straight after
+                // it). Once per window, and no flash write in a shutdown.
+                if (!s_refresh_saved && !s_park_now) {
+                    s_refresh_saved = true;
+                    save_nav_data("refresh");
+                    s_last_refresh_ms = now_ms();
+                }
+            } else {
+                ESP_LOGI(TAG, "refresh window abandoned (screen asleep, no journey)");
+            }
         }
         err = periodic_set(GPS_CFG_PARK_RUN_S, GPS_CFG_PARK_SLEEP_S,
                            GPS_CFG_PARK_RUN_S, GPS_CFG_PARK_SLEEP_S);
@@ -770,6 +801,9 @@ static esp_err_t apply_mode_unlocked(gps_power_state_t cur, gps_power_state_t wa
     }
 
     if (err == ESP_OK) {
+        if (cur == GPS_POWER_REFRESH) {
+            s_boot_refresh_until_ms = 0;        // the boot-hold refresh is over, done or not
+        }
         if (cur == GPS_POWER_ACQUIRING) {
             s_acquire_used_ms += now_ms() - s_acquire_entered_ms;
             if (want == GPS_POWER_PERIODIC && s_acquire_search) {
@@ -854,6 +888,12 @@ static void gps_config_task(void *arg)
 
         uint32_t fixes = gps_get_stats().fixes_valid;
         if (fixes != s_fixes_seen) {
+            if (s_acquire_search && now < GPS_CFG_BOOT_SEARCH_S * 1000LL) {
+                ESP_LOGI(TAG, "first fix after %lld s of boot search", (long long)(now / 1000));
+                s_boot_refresh_until_ms = now + (GPS_CFG_REFRESH_WINDOW_S
+                                                 + GPS_CFG_BOOT_REFRESH_SLACK_S) * 1000LL;
+            }
+            s_boot_hold_end_logged = true;      // a later outage search is not the boot hold
             s_fixes_seen = fixes;
             s_last_valid_fix_ms = now;
             s_acquire_search = false;
@@ -863,6 +903,17 @@ static void gps_config_task(void *arg)
         }
         s_last_pass_ms = now;
 
+        // Boot hold: no fix yet and still inside the first BOOT_SEARCH_S of
+        // uptime. Only the power-on search can be open this early: a new
+        // search needs REACQUIRE_GAP_S since the last one began.
+        bool boot_hold = s_acquire_search && now < GPS_CFG_BOOT_SEARCH_S * 1000LL;
+        if (s_acquire_search && !boot_hold && !s_boot_hold_end_logged) {
+            s_boot_hold_end_logged = true;
+            ESP_LOGW(TAG, "no fix in first %d s; normal power policy", GPS_CFG_BOOT_SEARCH_S);
+        }
+        bool boot_refresh = now < s_boot_refresh_until_ms;
+        bool gnss_wanted = wanted || boot_hold || boot_refresh;
+
         // Silence clock: runs only in a running mode
         uint32_t nmea = valid_sentences();
         if (nmea != s_nmea_seen || !is_running(cur)) {
@@ -871,9 +922,10 @@ static void gps_config_task(void *arg)
         }
 
         if (cur == GPS_POWER_NO_RESPONSE) {
-            // Nothing needs the GNSS while neither input is set: an input
-            // change kicks the task and the wake runs then
-            if (wanted && (kicked || now >= s_next_attempt_ms)) {
+            // Nothing needs the GNSS while neither input is set (and no boot
+            // hold or boot refresh): an input change kicks the task and the
+            // wake runs then
+            if (gnss_wanted && (kicked || now >= s_next_attempt_ms)) {
                 if (do_wake() == ESP_OK) {
                     set_state(GPS_POWER_TRANSITIONING);
                     // Mode change right away; the backoff delay itself only
@@ -919,8 +971,9 @@ static void gps_config_task(void *arg)
             acquiring = true;
         }
 
-        gps_power_state_t want = desired_mode(cur, journey, screen, acquiring, refresh_due,
-                                              fresh_fix, now - s_refresh_start_ms, park_wanted);
+        gps_power_state_t want = desired_mode(cur, journey, screen, acquiring, boot_hold,
+                                              boot_refresh, refresh_due, fresh_fix,
+                                              now - s_refresh_start_ms, park_wanted);
         if (want != cur) {
             if (kicked || now >= s_next_attempt_ms) {
                 if (apply_mode(cur, want, now) == ESP_OK) {

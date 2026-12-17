@@ -14,6 +14,12 @@
 //             (then REFRESH) or 600 s of searching (then PERIODIC). The
 //             module's RAM is lost at power-off, so short periodic runs may
 //             never collect enough ephemeris for a first fix.
+//             Boot hold: for the first 420 s of uptime, until the first fix,
+//             ACQUIRING whatever the inputs say (the device may still sleep;
+//             only the GNSS keeps running). A fix found in the hold gets one
+//             full REFRESH window even if neither input is set, then parks.
+//             No fix by 420 s: the inputs decide again (PARKED if neither is
+//             set). The hold counts toward the 600 s budget.
 //             Outages: after 300 s with no valid fix while an input is set
 //             (parked time does not count), a new search with a fresh 600 s
 //             budget starts. Searches start at most once per 30 min, so an

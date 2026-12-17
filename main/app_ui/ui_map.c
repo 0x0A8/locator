@@ -29,16 +29,21 @@ static const char *TAG = "ui_map";
 #define MAP_H           83
 #define MAP_X           (-2)            // LV_ALIGN_CENTER offsets of the old chart
 #define MAP_Y           23
-#define M_PER_PX        10
+// Scale: 1 px = 20/3 m (1.5x zoom from the original 10 m). tools/mapgen
+// simplifies to half of that (lmap/tiling.py SIMPLIFY_M) and its preview
+// uses the same scale (lmap/preview.py M_PER_PX): keep all three in step.
+#define M_PER_PX_NUM    20
+#define M_PER_PX_DEN    3
 #define CENTER_PX       54              // view center pixel (54, 41)
 #define CENTER_PY       41
-#define VIEW_W_M        (MAP_W * M_PER_PX)              // 1090
-#define VIEW_H_M        (MAP_H * M_PER_PX)              // 830
-#define HALF_W_M        (CENTER_PX * M_PER_PX + M_PER_PX / 2)   // 545: E0 = cE - 545
-#define HALF_H_M        (CENTER_PY * M_PER_PX + M_PER_PX / 2)   // 415: N1 = cN + 415
+#define VIEW_W_M        ((MAP_W * M_PER_PX_NUM + M_PER_PX_DEN - 1) / M_PER_PX_DEN)    // 727
+#define VIEW_H_M        ((MAP_H * M_PER_PX_NUM + M_PER_PX_DEN - 1) / M_PER_PX_DEN)    // 554
+// Meters from the view's west / north edge to the center pixel's center
+#define HALF_W_M        (((2 * CENTER_PX + 1) * M_PER_PX_NUM + M_PER_PX_DEN) / (2 * M_PER_PX_DEN))  // 363
+#define HALF_H_M        (((2 * CENTER_PY + 1) * M_PER_PX_NUM + M_PER_PX_DEN) / (2 * M_PER_PX_DEN))  // 277
 #define GRID_M          200
-#define REDRAW_MOVE_M   10.0            // 1 px
-#define VIEW_TILES_MAX  4               // 1090 x 830 m view touches at most 2 x 2 tiles
+#define REDRAW_MOVE_M   ((double)M_PER_PX_NUM / M_PER_PX_DEN)   // 1 px
+#define TRACK_MARGIN_M  ((M_PER_PX_NUM + M_PER_PX_DEN - 1) / M_PER_PX_DEN)  // 1 px, rounded up
 
 /* ---------- Colors (spec Goals table 3) ---------- */
 
@@ -136,10 +141,12 @@ static inline int32_t floor_div(int32_t a, int32_t b)
     return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
 }
 
-static inline int32_t floor_div_m(int64_t a)
+// Meters from the view's west / north edge to a pixel column / row (floor)
+static inline int32_t m_to_px(int64_t m)
 {
-    int64_t q = a / M_PER_PX;
-    if (a % M_PER_PX != 0 && a < 0) {
+    int64_t a = m * M_PER_PX_DEN;
+    int64_t q = a / M_PER_PX_NUM;
+    if (a % M_PER_PX_NUM != 0 && a < 0) {
         q--;
     }
     return (int32_t)q;
@@ -319,9 +326,9 @@ static bool collect_cb(int layer, const int32_t *xy, int npts, void *user)
     rec->layer = (uint8_t)layer;
     int16_t *out = &s_pts[(size_t)s_pts_len * 2];
     for (int i = 0; i < npts; i++) {
-        // Tiles reach at most one tile (200 px) past the view: fits int16
-        out[2 * i] = (int16_t)floor_div(t->ox + xy[2 * i], M_PER_PX);
-        out[2 * i + 1] = (int16_t)floor_div(t->oy - xy[2 * i + 1], M_PER_PX);
+        // Tiles reach at most one tile (300 px) past the view: fits int16
+        out[2 * i] = (int16_t)m_to_px(t->ox + xy[2 * i]);
+        out[2 * i + 1] = (int16_t)m_to_px(t->oy - xy[2 * i + 1]);
     }
     s_pts_len += (uint32_t)npts;
     return true;
@@ -386,12 +393,12 @@ static void draw_grid(void)
         g += GRID_M;
     }
     for (; g < s_e0 + VIEW_W_M; g += GRID_M) {
-        int32_t x = (g - s_e0) / M_PER_PX;
+        int32_t x = m_to_px(g - s_e0);
         draw_line(x, 0, x, MAP_H - 1, s_col_grid, 1);
     }
     g = floor_div(s_n1, GRID_M) * GRID_M;      // <= s_n1
     for (; g > s_n1 - VIEW_H_M; g -= GRID_M) {
-        int32_t y = (s_n1 - g) / M_PER_PX;
+        int32_t y = m_to_px(s_n1 - g);
         draw_line(0, y, MAP_W - 1, y, s_col_grid, 1);
     }
 }
@@ -450,8 +457,8 @@ static bool update_track_cache(uint32_t gen)
 static void draw_track(void)
 {
     // View expanded by 1 px, in meters
-    const int32_t xmin = s_e0 - M_PER_PX, xmax = s_e0 + VIEW_W_M + M_PER_PX;
-    const int32_t ymin = s_n1 - VIEW_H_M - M_PER_PX, ymax = s_n1 + M_PER_PX;
+    const int32_t xmin = s_e0 - TRACK_MARGIN_M, xmax = s_e0 + VIEW_W_M + TRACK_MARGIN_M;
+    const int32_t ymin = s_n1 - VIEW_H_M - TRACK_MARGIN_M, ymax = s_n1 + TRACK_MARGIN_M;
     for (int i = 1; i < s_trk_len; i++) {
         int32_t ea = s_trk[2 * i - 2], na = s_trk[2 * i - 1];
         int32_t eb = s_trk[2 * i], nb = s_trk[2 * i + 1];
@@ -459,8 +466,8 @@ static void draw_track(void)
                 || (na < ymin && nb < ymin) || (na > ymax && nb > ymax)) {
             continue;                   // segment's bounding box misses the view
         }
-        draw_line(floor_div_m((int64_t)ea - s_e0), floor_div_m((int64_t)s_n1 - na),
-                  floor_div_m((int64_t)eb - s_e0), floor_div_m((int64_t)s_n1 - nb),
+        draw_line(m_to_px((int64_t)ea - s_e0), m_to_px((int64_t)s_n1 - na),
+                  m_to_px((int64_t)eb - s_e0), m_to_px((int64_t)s_n1 - nb),
                   s_col_track, 2);
     }
 }

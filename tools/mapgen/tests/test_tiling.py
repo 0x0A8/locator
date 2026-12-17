@@ -35,8 +35,8 @@ def test_negative_tile():
 
 
 def test_simplify_drops_sub_half_pixel_wiggle():
-    # +-4 m zigzag: under half a pixel (1 px = 10 m), so it simplifies to a straight line
-    pts = [(10 + i * 20, 500 + (4 if i % 2 else -4)) for i in range(50)]
+    # +-3 m zigzag: under half a pixel (1 px = 20/3 m), so it simplifies to a straight line
+    pts = [(10 + i * 20, 500 + (3 if i % 2 else -3)) for i in range(50)]
     pts[0] = (10, 500)
     pts[-1] = (990, 500)
     lines = tile_lines({7: [LineString(pts)]})[(0, 0)][7]

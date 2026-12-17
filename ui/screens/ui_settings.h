@@ -24,6 +24,8 @@ extern lv_obj_t * ui_settingslabel;
 extern lv_obj_t * ui_timelabel;
 extern lv_obj_t * ui_timeswitch;
 extern lv_obj_t * ui_temperature;
+extern lv_obj_t * ui_calibrateAltitudeButton;
+extern lv_obj_t * ui_calibrateAltitudeText;
 // CUSTOM VARIABLES
 
 #ifdef __cplusplus

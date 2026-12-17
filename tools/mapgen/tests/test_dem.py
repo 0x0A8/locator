@@ -56,7 +56,7 @@ def test_all_nodata_empty():
 
 def test_short_contours_dropped():
     # Knoll peaking at 30 m: its 20 m ring has a 1.5-cell (15 m) radius, ~94 m around.
-    # That is a speck at 1 px = 10 m; only rings >= 150 m long are kept by default.
+    # That is a speck at 1 px = 20/3 m; only rings >= 100 m long are kept by default.
     z = _cone(n=40, peak=30.0, slope_per_cell=20.0 / 3.0)
     assert contours_from_array(z, 0.0, 0.0, 10.0, 20, sigma=0) == {}
     # The same ring survives a 50 m limit, so the default is what removes it

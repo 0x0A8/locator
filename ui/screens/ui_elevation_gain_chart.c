@@ -18,6 +18,7 @@ lv_obj_t * ui_CURRENTELEVLABEL = NULL;
 lv_obj_t * ui_PEAKELEV = NULL;
 lv_obj_t * ui_PEAKELEVLABEL = NULL;
 lv_obj_t * ui_pingdot = NULL;
+lv_obj_t * ui_calibrationIcon = NULL;
 // event funtions
 
 // build funtions
@@ -205,6 +206,16 @@ void ui_elevation_gain_chart_screen_init(void)
     lv_obj_add_flag(ui_pingdot, LV_OBJ_FLAG_CLICKABLE);     /// Flags
     lv_obj_remove_flag(ui_pingdot, LV_OBJ_FLAG_SCROLLABLE);      /// Flags
 
+    ui_calibrationIcon = lv_label_create(ui_elevation_gain_chart);
+    lv_obj_set_width(ui_calibrationIcon, LV_SIZE_CONTENT);   /// 1
+    lv_obj_set_height(ui_calibrationIcon, LV_SIZE_CONTENT);    /// 1
+    lv_obj_set_x(ui_calibrationIcon, 49);
+    lv_obj_set_y(ui_calibrationIcon, 75);
+    lv_obj_set_align(ui_calibrationIcon, LV_ALIGN_CENTER);
+    lv_label_set_text(ui_calibrationIcon, "NC");
+    lv_obj_set_style_text_align(ui_calibrationIcon, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(ui_calibrationIcon, &ui_font_cool10, LV_PART_MAIN | LV_STATE_DEFAULT);
+
 }
 
 void ui_elevation_gain_chart_screen_destroy(void)
@@ -222,5 +233,6 @@ void ui_elevation_gain_chart_screen_destroy(void)
     ui_PEAKELEV = NULL;
     ui_PEAKELEVLABEL = NULL;
     ui_pingdot = NULL;
+    ui_calibrationIcon = NULL;
 
 }

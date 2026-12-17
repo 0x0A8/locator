@@ -1,4 +1,4 @@
-"""PNG preview of a region at 1 px = 10 m in the firmware colors (spec Goals table 3)."""
+"""PNG preview of a region at the firmware scale, 1 px = 20/3 m (1.5x zoom), in the firmware colors."""
 
 from typing import Dict
 
@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 from .fmt import TILE_SIZE_M
 from .tiling import TileLayers
 
-M_PER_PX = 10
+M_PER_PX = 20.0 / 3.0     # main/app_ui/ui_map.c: M_PER_PX_NUM / M_PER_PX_DEN
 BACKGROUND = "#5A5A5A"
 GRID = "#4E6B52"
 GRID_M = 200
@@ -31,13 +31,16 @@ def render(tiles: TileLayers, path: str) -> None:
     tns = [k[1] for k in tiles]
     e0 = min(tes) * TILE_SIZE_M
     n1 = (max(tns) + 1) * TILE_SIZE_M
-    w = (max(tes) - min(tes) + 1) * TILE_SIZE_M // M_PER_PX
-    h = (max(tns) - min(tns) + 1) * TILE_SIZE_M // M_PER_PX
+    w = int((max(tes) - min(tes) + 1) * TILE_SIZE_M / M_PER_PX)
+    h = int((max(tns) - min(tns) + 1) * TILE_SIZE_M / M_PER_PX)
     img = Image.new("RGB", (w, h), BACKGROUND)
     d = ImageDraw.Draw(img)
-    for x in range(0, w, GRID_M // M_PER_PX):
+    grid_px = GRID_M / M_PER_PX
+    for i in range(int(w / grid_px) + 1):
+        x = int(i * grid_px)
         d.line([(x, 0), (x, h)], fill=GRID)
-    for y in range(0, h, GRID_M // M_PER_PX):
+    for i in range(int(h / grid_px) + 1):
+        y = int(i * grid_px)
         d.line([(0, y), (w, y)], fill=GRID)
     for layer in sorted(STYLE):
         color, width = STYLE[layer]

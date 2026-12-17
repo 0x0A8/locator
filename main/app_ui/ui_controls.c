@@ -7,6 +7,7 @@
 
 #include "ui.h"
 #include "ui_journeys.h"
+#include "ui_data.h"
 #include "settings.h"
 #include "units.h"
 
@@ -49,6 +50,7 @@ typedef enum {
     ACT_NONE, ACT_TOGGLE_JOURNEY, ACT_TOGGLE_PAUSE, ACT_DELETE_JOURNEY,
     ACT_SET_METRIC,             // switch: metric units on/off
     ACT_SET_24H,                // switch: 24-hour clock on/off
+    ACT_CALIBRATE_ALT,          // button: calibrate the barometer from GPS now
 } ctrl_action_t;
 
 typedef struct {
@@ -78,6 +80,7 @@ static const ctrl_def_t s_graph_ctrls[] = {
 static const ctrl_def_t s_settings_ctrls[] = {
     { &ui_metricunitswitch, &ui_metricunitlabel, CTRL_SWITCH, ACT_SET_METRIC },
     { &ui_timeswitch,       &ui_timelabel,       CTRL_SWITCH, ACT_SET_24H    },
+    { &ui_calibrateAltitudeButton, &ui_calibrateAltitudeText, CTRL_BUTTON, ACT_CALIBRATE_ALT },
 };
 
 #define COUNT_OF(a) (int)(sizeof(a) / sizeof((a)[0]))
@@ -338,6 +341,9 @@ static void activate(int i)
         } else {
             arm(c);
         }
+        break;
+    case ACT_CALIBRATE_ALT:
+        ui_data_calibrate_altitude();
         break;
     default:
         break;

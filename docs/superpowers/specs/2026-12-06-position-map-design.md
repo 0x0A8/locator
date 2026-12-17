@@ -20,7 +20,9 @@ Hampshire White Mountains.
 
 1. **Map view (user's choice):** fills exactly the box the chart uses today:
    109x83 px, `LV_ALIGN_CENTER`, x = -2, y = 23 on `ui_Position`. Fixed
-   scale of **1 px = 10 m** (view about 1.09 km x 0.83 km). **No zoom.**
+   scale of **1 px = 20/3 m** (view about 727 m x 554 m; was 10 m, changed
+   2026-12-16 to a fixed 1.5x zoom, with mapgen simplifying to 3.33 m and
+   dropping contours under 100 m to match). **No zoom control.**
 2. **North-up, centered on the current position** (my proposal, user OK'd),
    with a position marker at the center.
 3. **Layers and colors (user's choice for colors, my starting hex values, to be

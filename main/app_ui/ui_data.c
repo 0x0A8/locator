@@ -56,6 +56,9 @@ static const char *TAG = "ui_data";
 #define GPS_POPUP_TEXT      "no gps connection"
 #define ALT_POPUP_TEXT      "altimeter disabled"
 #define NOCAL_POPUP_TEXT    "not calibrated"
+#define WEAKGPS_POPUP_TEXT  "gps signal too weak"
+#define CALFAIL_POPUP_TEXT  "calibration failed"
+#define FLASH_POPUP_MS      3000        // one-off messages (calibrate altitude result)
 #define POPUP_Y             17          // px from the top: just under the status bar
 #define POPUP_FADE_MS       150
 #define POPUP_BG            0x101418
@@ -584,6 +587,10 @@ static void labels_elevation(const ctx_t *c)
     }
     fmt_altitude(buf, sizeof(buf), peak_m, true);
     set_text(ui_PEAKELEV, buf);
+
+    // "C" once the barometer has a calibrated reference (GPS, by hand, or one
+    // saved from an earlier boot), "NC" on the standard atmosphere
+    set_text(ui_calibrationIcon, bmp581_get_cal_source() == BMP581_CAL_NONE ? "NC" : "C");
 }
 
 static void labels_position(const ctx_t *c)
@@ -721,11 +728,18 @@ static void refresh_charts(lv_obj_t *scr, const ctx_t *c)
  *   "not calibrated"      on the elevation screen while the barometer still
  *                         uses the standard atmosphere: never calibrated by
  *                         GPS or by hand, and no saved calibration
+ * A one-off message (ui_data_flash_popup, e.g. the calibrate altitude result)
+ * shows for FLASH_POPUP_MS on every screen, after "save failed" only.
  */
 
 static lv_obj_t *s_popup;
 static lv_obj_t *s_popup_label;
 static const char *s_popup_msg;         // message showing, NULL = hidden
+static uint32_t s_popup_flash_gen;      // s_flash_gen when the pop-up last changed
+
+static char s_flash_text[40];
+static int64_t s_flash_until_us;        // s_flash_text shows until then (esp_timer us)
+static uint32_t s_flash_gen;            // bumped on each new one-off message
 
 static bool has_fix(const ctx_t *c)
 {
@@ -752,6 +766,9 @@ static const char *popup_message(const lv_obj_t *scr, const ctx_t *c)
     if (ui_journeys_save_failed()) {
         return SAVE_POPUP_TEXT;
     }
+    if (esp_timer_get_time() < s_flash_until_us) {
+        return s_flash_text;
+    }
     if (scr == ui_elevation_gain_chart) {
         if (!bmp581_is_ready() || c->alt_lost) {
             return ALT_POPUP_TEXT;
@@ -771,9 +788,11 @@ static void update_popup(const lv_obj_t *scr, const ctx_t *c)
         return;
     }
     const char *msg = popup_message(scr, c);
-    if (msg == s_popup_msg) {
+    // Same pointer is still news when it is a new one-off message (same buffer)
+    if (msg == s_popup_msg && (msg != s_flash_text || s_popup_flash_gen == s_flash_gen)) {
         return;
     }
+    s_popup_flash_gen = s_flash_gen;
     if (msg != NULL) {
         lv_label_set_text_static(s_popup_label, msg);
         if (s_popup_msg == NULL) {
@@ -809,6 +828,50 @@ static void create_popup(void)
 
     s_popup = box;
     s_popup_label = label;
+}
+
+static void flash_popup(const char *text)
+{
+    strlcpy(s_flash_text, text, sizeof(s_flash_text));
+    s_flash_until_us = esp_timer_get_time() + (int64_t)FLASH_POPUP_MS * 1000;
+    s_flash_gen++;
+
+    ctx_t c;
+    build_ctx(&c);
+    lv_obj_t *loading = lv_display_get_screen_loading(NULL);
+    update_popup(loading ? loading : lv_screen_active(), &c);      // now, not on the next tick
+}
+
+void ui_data_flash_popup(const char *text)
+{
+    if (text != NULL) {
+        flash_popup(text);
+    }
+}
+
+/* ---------- Calibrate altitude (settings button) ---------- */
+
+void ui_data_calibrate_altitude(void)
+{
+    float alt_m = NAN;
+    int used = 0;
+    char buf[sizeof(s_flash_text)];
+    switch (nav_state_calibrate_now(&alt_m, &used)) {
+    case NAV_CAL_OK:
+        if (isfinite(alt_m)) {
+            snprintf(buf, sizeof(buf), "calibrated: %ld %s",
+                     lroundf(units_altitude(alt_m)), units_altitude_unit());
+        } else {
+            strlcpy(buf, "calibrated", sizeof(buf));
+        }
+        break;
+    case NAV_CAL_NO_BARO:  strlcpy(buf, ALT_POPUP_TEXT, sizeof(buf));      break;
+    case NAV_CAL_NO_FIX:   strlcpy(buf, GPS_POPUP_TEXT, sizeof(buf));      break;
+    case NAV_CAL_WEAK_FIX: strlcpy(buf, WEAKGPS_POPUP_TEXT, sizeof(buf));  break;
+    default:               strlcpy(buf, CALFAIL_POPUP_TEXT, sizeof(buf));  break;
+    }
+    ESP_LOGI(TAG, "calibrate altitude: %s", buf);
+    flash_popup(buf);
 }
 
 /* ---------- Refresh scheduling ---------- */

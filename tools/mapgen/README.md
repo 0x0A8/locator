@@ -39,7 +39,7 @@ tools\mapgen\.venv\Scripts\python.exe tools\mapgen\mapgen.py --preview
   `selfcheck tile te=165 tn=2345 polylines=812 points=9120`. Write that
   line down: the device logs the same line at boot when the maps are
   flashed correctly.
-- **`--preview`** writes `out\<region>.png` at 1 px = 10 m in the device
+- **`--preview`** writes `out\<region>.png` at the device scale (1 px = 20/3 m) in the device
   colors, so you can check the result before flashing.
 - **`--only white_mtns`** builds one region, which is handy for checking
   sizes.

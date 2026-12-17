@@ -26,6 +26,7 @@ extern lv_obj_t * ui_CURRENTELEVLABEL;
 extern lv_obj_t * ui_PEAKELEV;
 extern lv_obj_t * ui_PEAKELEVLABEL;
 extern lv_obj_t * ui_pingdot;
+extern lv_obj_t * ui_calibrationIcon;
 // CUSTOM VARIABLES
 
 #ifdef __cplusplus

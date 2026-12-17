@@ -11,9 +11,9 @@ from .fmt import TILE_SIZE_M, Polyline, TileKey
 
 TileLayers = Dict[TileKey, Dict[int, List[Polyline]]]
 
-# Douglas-Peucker tolerance: half a pixel at 1 px = 10 m (was 3 m; 5 m keeps the map
-# inside the maps partition with no visible change)
-SIMPLIFY_M = 5.0
+# Douglas-Peucker tolerance: half a pixel at the firmware's 1 px = 20/3 m (1.5x zoom;
+# was 5 m at 1 px = 10 m)
+SIMPLIFY_M = 10.0 / 3.0
 
 
 def _linestrings(geom: BaseGeometry) -> Iterable[LineString]:

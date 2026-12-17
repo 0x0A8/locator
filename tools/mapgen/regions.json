@@ -7,7 +7,7 @@
   },
   {
     "name": "fairfield_ct",
-    "lat_min": 41.00, "lat_max": 41.55, "lon_min": -73.73, "lon_max": -73.05,
+    "lat_min": 41.055, "lat_max": 41.495, "lon_min": -73.662, "lon_max": -73.118,
     "extracts": ["connecticut"],
     "contour_interval_m": 20
   },
@@ -16,5 +16,11 @@
     "lat_min": 43.85, "lat_max": 44.50, "lon_min": -71.95, "lon_max": -71.00,
     "extracts": ["new-hampshire"],
     "contour_interval_m": 40
+  },
+  {
+    "name": "mount_beacon",
+    "lat_min": 41.46, "lat_max": 41.51, "lon_min": -73.99, "lon_max": -73.92,
+    "extracts": ["new-york"],
+    "contour_interval_m": 20
   }
 ]

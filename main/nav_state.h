@@ -55,6 +55,27 @@ typedef struct {
 #define NAV_GPS_CAL_OFF_REF_PA      101325.0f   // any fixed reference works for the spike check
 #define NAV_GPS_CAL_PERIOD_S        1800
 
+// On-demand calibration (the settings screen's "calibrate altitude" button).
+// The last NAV_CAL_NOW_KEEP good fixes (same bar as above) are kept with the
+// pressure taken at each one, so a press calibrates at once from those no
+// older than NAV_CAL_NOW_WINDOW_S: each pair carries its own pressure, so
+// walking between fixes does not matter. Pairs more than NAV_GPS_CAL_SPIKE_M
+// off the median GPS-minus-barometer offset are dropped, then up to
+// NAV_GPS_CAL_SAMPLES of the newest are averaged (as few as one). Runs even
+// while a journey is recording (the step shows in it) and overrides a manual
+// calibration; the source becomes GPS and the periodic auto-calibration
+// timer restarts.
+#define NAV_CAL_NOW_KEEP            8
+#define NAV_CAL_NOW_WINDOW_S        120
+
+typedef enum {
+    NAV_CAL_OK = 0,
+    NAV_CAL_NO_BARO,            // barometer not running
+    NAV_CAL_NO_FIX,             // no GPS fix in the last NAV_CAL_NOW_WINDOW_S
+    NAV_CAL_WEAK_FIX,           // fixes, but none with enough satellites / low enough HDOP
+    NAV_CAL_REJECTED,           // the result was out of the barometer's sane range
+} nav_cal_result_t;
+
 esp_err_t nav_state_init(void);
 
 // GPS driver callback: merges altitude, stores the snapshot, feeds the journey manager.
@@ -82,6 +103,12 @@ float nav_state_get_altitude_ft(void);
 float nav_state_get_temperature_c(void);
 float nav_state_get_temperature_f(void);
 float nav_state_get_pressure_pa(void);
+
+// Calibrates the barometer now from recent GPS fixes (see NAV_CAL_NOW_KEEP).
+// On NAV_CAL_OK, *alt_m (if not NULL) is the current altitude under the new
+// reference (NAN if no recent barometer reading) and *fixes_used (if not
+// NULL) the number of fixes averaged. Saves to NVS: not from an ISR.
+nav_cal_result_t nav_state_calibrate_now(float *alt_m, int *fixes_used);
 
 #ifdef __cplusplus
 }

@@ -53,7 +53,19 @@ static float    s_cal_pa_sum;               // barometer pressure taken with eac
 static float    s_cal_off_sum;              // GPS altitude minus barometer altitude, m (spike check)
 static int      s_cal_n;
 static int      s_cal_rejects;              // spikes rejected in a row
-static int64_t  s_cal_last_us = -1;         // last GPS calibration this boot (-1: none)
+// Last GPS calibration this boot (-1: none), automatic or on demand. s_lock:
+// written by the GPS task and by nav_state_calibrate_now (LVGL task).
+static int64_t  s_cal_last_us = -1;
+
+// Recent good fixes for nav_state_calibrate_now (NAV_CAL_NOW_KEEP). s_lock.
+typedef struct {
+    float   gps_alt_m;                      // GPS MSL altitude
+    float   pressure_pa;                    // barometer pressure taken with it
+    int64_t t_us;
+} cal_pair_t;
+static cal_pair_t s_cal_pairs[NAV_CAL_NOW_KEEP];
+static int        s_cal_pairs_head;         // next slot to write
+static int        s_cal_pairs_count;
 
 // Caller holds s_lock; b is a valid reading. When the sea-level reference
 // changed (GPS or manual calibration), shifts the altitude history, the
@@ -148,9 +160,12 @@ static void gps_cal_reset(void)
 static void gps_cal_feed(const gps_data_t *g, const bmp581_reading_t *b, int64_t now_us)
 {
     bmp581_cal_source_t src = bmp581_get_cal_source();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int64_t last_us = s_cal_last_us;
+    xSemaphoreGive(s_lock);
     bool due = src != BMP581_CAL_MANUAL
-            && (src != BMP581_CAL_GPS || s_cal_last_us < 0
-                || now_us - s_cal_last_us >= (int64_t)NAV_GPS_CAL_PERIOD_S * 1000000);
+            && (src != BMP581_CAL_GPS || last_us < 0
+                || now_us - last_us >= (int64_t)NAV_GPS_CAL_PERIOD_S * 1000000);
     if (!due || journey_is_active()) {
         gps_cal_reset();            // start over once it is due / the journey ends
         return;
@@ -193,7 +208,9 @@ static void gps_cal_feed(const gps_data_t *g, const bmp581_reading_t *b, int64_t
     // Anything but INVALID_ARG means it was applied (a failed NVS save only
     // means the next boot starts from the older value)
     if (bmp581_set_sea_level_pa(slp, BMP581_CAL_GPS) != ESP_ERR_INVALID_ARG) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_cal_last_us = now_us;
+        xSemaphoreGive(s_lock);
         float after_m = bmp581_altitude_from_pressure(b->pressure_pa, slp);
         ESP_LOGI(TAG, "barometer calibrated from GPS (avg %ld ft): %ld ft (was %ld ft)",
                  lroundf(units_m_to_ft(gps_alt_m)),
@@ -272,6 +289,15 @@ void nav_state_on_gps(gps_data_t data)
     if (fix && !data.pos_rejected) {
         s_last_fix = data;
         s_last_fix_us = s_gps_time_us;
+    }
+    if (baro.valid && gps_cal_good_fix(&data)) {
+        s_cal_pairs[s_cal_pairs_head] = (cal_pair_t){
+            .gps_alt_m = data.gps_alt_msl_m, .pressure_pa = baro.pressure_pa, .t_us = now,
+        };
+        s_cal_pairs_head = (s_cal_pairs_head + 1) % NAV_CAL_NOW_KEEP;
+        if (s_cal_pairs_count < NAV_CAL_NOW_KEEP) {
+            s_cal_pairs_count++;
+        }
     }
     set_clock = data.fix_valid && data.utc_date != 0;   // first set, then drift corrections
     xSemaphoreGive(s_lock);
@@ -419,4 +445,102 @@ float nav_state_get_pressure_pa(void)
 {
     bmp581_reading_t b = {0};
     return baro_now_fresh(&b) ? b.pressure_pa : NAN;
+}
+
+/* ---------- On-demand calibration (see NAV_CAL_NOW_KEEP) ---------- */
+
+// Lower median: always one of the values, so at least that pair survives the
+// spike check
+static float median_of(const float *v, int n)
+{
+    float s[NAV_CAL_NOW_KEEP];
+    for (int i = 0; i < n; i++) {               // insertion sort, n <= 8
+        float x = v[i];
+        int j = i;
+        for (; j > 0 && s[j - 1] > x; j--) {
+            s[j] = s[j - 1];
+        }
+        s[j] = x;
+    }
+    return s[(n - 1) / 2];
+}
+
+nav_cal_result_t nav_state_calibrate_now(float *alt_m, int *fixes_used)
+{
+    if (alt_m) {
+        *alt_m = NAN;
+    }
+    if (fixes_used) {
+        *fixes_used = 0;
+    }
+    if (s_lock == NULL || !bmp581_is_ready()) {
+        return NAV_CAL_NO_BARO;
+    }
+
+    // Recent pairs, newest first
+    const int64_t window_us = (int64_t)NAV_CAL_NOW_WINDOW_S * 1000000;
+    cal_pair_t pairs[NAV_CAL_NOW_KEEP];
+    int n = 0;
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int k = 0; k < s_cal_pairs_count; k++) {
+        const cal_pair_t *p = &s_cal_pairs[(s_cal_pairs_head - 1 - k + NAV_CAL_NOW_KEEP) % NAV_CAL_NOW_KEEP];
+        if (now - p->t_us <= window_us) {
+            pairs[n++] = *p;
+        }
+    }
+    bool recent_fix = s_last_fix_us >= 0 && now - s_last_fix_us <= window_us;
+    bmp581_reading_t baro_now = s_baro_now;
+    bool baro_fresh = s_baro_now.valid && now - s_baro_now_us <= (int64_t)NAV_BARO_STALE_MS * 1000;
+    xSemaphoreGive(s_lock);
+
+    if (n == 0) {
+        ESP_LOGI(TAG, "calibrate now: no good fix in the last %d s (%s)", NAV_CAL_NOW_WINDOW_S,
+                 recent_fix ? "weak fixes only" : "no fix");
+        return recent_fix ? NAV_CAL_WEAK_FIX : NAV_CAL_NO_FIX;
+    }
+
+    // Drop multipath spikes: GPS-minus-barometer offset (against a fixed
+    // reference, so movement between fixes cancels) far from the median
+    float off[NAV_CAL_NOW_KEEP];
+    for (int i = 0; i < n; i++) {
+        off[i] = pairs[i].gps_alt_m - bmp581_altitude_from_pressure(pairs[i].pressure_pa, NAV_GPS_CAL_OFF_REF_PA);
+    }
+    float med = median_of(off, n);
+    float alt_sum = 0.0f, pa_sum = 0.0f;
+    int used = 0;
+    for (int i = 0; i < n && used < NAV_GPS_CAL_SAMPLES; i++) {
+        if (fabsf(off[i] - med) <= NAV_GPS_CAL_SPIKE_M) {
+            alt_sum += pairs[i].gps_alt_m;
+            pa_sum += pairs[i].pressure_pa;
+            used++;
+        }
+    }
+    if (used == 0) {
+        return NAV_CAL_WEAK_FIX;                // defensive: the median's own pair always passes
+    }
+    float gps_alt_m = alt_sum / used;
+    float slp = bmp581_sea_level_from_altitude(pa_sum / used, gps_alt_m);
+    float before_m = baro_fresh ? baro_now.altitude_m : NAN;
+    if (bmp581_set_sea_level_pa(slp, BMP581_CAL_GPS) == ESP_ERR_INVALID_ARG) {
+        ESP_LOGW(TAG, "calibrate now rejected (%.1f hPa out of range)", units_pa_to_hpa(slp));
+        return NAV_CAL_REJECTED;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal_last_us = now;                        // the periodic auto-calibration restarts from here
+    xSemaphoreGive(s_lock);
+
+    float after_m = baro_fresh ? bmp581_altitude_from_pressure(baro_now.pressure_pa, slp) : NAN;
+    ESP_LOGI(TAG, "calibrated now from %d GPS fix(es) (avg %ld ft): %ld ft (was %ld ft)%s",
+             used, lroundf(units_m_to_ft(gps_alt_m)),
+             isfinite(after_m) ? lroundf(units_m_to_ft(after_m)) : 0L,
+             isfinite(before_m) ? lroundf(units_m_to_ft(before_m)) : 0L,
+             journey_is_active() ? ", during a journey" : "");
+    if (alt_m) {
+        *alt_m = after_m;
+    }
+    if (fixes_used) {
+        *fixes_used = used;
+    }
+    return NAV_CAL_OK;
 }

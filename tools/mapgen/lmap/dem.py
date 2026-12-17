@@ -20,7 +20,7 @@ USGS_URL = ("https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1/TIFF/cu
 UTM_CRS = "EPSG:32619"
 GRID_M = 10.0
 MARGIN_M = 200.0      # extra grid around the box so contours reach the box edge cleanly
-MIN_CONTOUR_LEN_M = 150.0   # shorter pieces (knoll rings, DEM noise) are specks at 10 m/px
+MIN_CONTOUR_LEN_M = 100.0   # shorter pieces (knoll rings, DEM noise) are specks at 20/3 m/px (was 150 m at 10 m/px)
 
 
 def usgs_tile_names(bbox: Bbox) -> List[str]:
